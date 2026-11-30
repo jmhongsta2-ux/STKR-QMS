@@ -2474,6 +2474,11 @@ function renderPdsPage(){
   html += '<div class="section-note">'+ICONS.info+'<div>각 칸을 클릭해서 엑셀처럼 바로 입력하면 자동 저장됩니다. 기존에 쓰던 PDS 엑셀 파일을 업로드하면 RS4 Daily / JG Daily / JG 재검사 / 입고품 / 출하 / Shipback 시트 내용을 한 번에 가져올 수 있습니다.</div></div>';
   html += '<div class="toolbar" style="margin-bottom:14px;">';
   html += '<div class="spacer"></div>';
+  if(lkSupported()){
+    html += '<span data-link-status="inspectionLog" style="font-size:12px;color:var(--muted,#64748b);max-width:340px;"></span>';
+    html += '<button type="button" class="btn" data-link-refresh="inspectionLog" style="display:none;" title="연결된 파일을 지금 다시 읽어 반영합니다.">🔄 <span>연결 새로고침</span></button>';
+    html += '<button type="button" class="btn" data-link-pick="inspectionLog" title="사내 공유폴더의 PDS 엑셀을 연결해 두면 파일이 저장될 때마다 새 행만 자동으로 가져옵니다. (이 화면을 열 때와 1분마다 확인)">'+ICONS.download+'<span>공유 파일 연결</span></button>';
+  }
   html += '<label class="btn" style="cursor:pointer;" title="PDS 엑셀 파일의 각 시트를 한 번에 가져옵니다.">'+ICONS.download+'<span>엑셀 업로드 (PDS 이력 가져오기)</span><input type="file" accept=".xlsx,.xls" hidden id="pdsExcelImportInput"></label>';
   html += '<label class="btn" style="cursor:pointer;" title="현재 저장된 검사일지를 모두 지우고 엑셀 내용으로 교체합니다. (중복·잘못 들어간 데이터를 정리할 때 사용)">'+ICONS.download+'<span>엑셀로 전체 교체</span><input type="file" accept=".xlsx,.xls" hidden id="pdsExcelReplaceInput"></label>';
   html += '</div>';
@@ -2497,6 +2502,7 @@ function renderPdsPage(){
   });
 
   renderPdsTabBody();
+  lkBind('inspectionLog');
 }
 
 function renderPdsTabBody(){
@@ -3057,7 +3063,7 @@ function bulkDeleteRecords(target, ids, onProgress){
   return p;
 }
 
-function importPdsWorkbook(file, replaceMode){
+function importPdsWorkbook(file, replaceMode, auto){
   if(isGuest){ showToast('게스트 계정은 조회만 가능합니다. 수정하려면 품질팀 계정으로 로그인해주세요.'); return; }
   if(typeof XLSX === 'undefined'){ showToast('엑셀 처리 라이브러리를 불러오지 못했습니다. 새로고침 후 다시 시도해주세요.'); return; }
   var reader = new FileReader();
@@ -3115,7 +3121,7 @@ function importPdsWorkbook(file, replaceMode){
       if(sheetsFound===0){ showToast('PDS 시트를 찾을 수 없습니다. 파일을 확인해주세요.'); return; }
       var total = 0;
       Object.keys(byTarget).forEach(function(k){ total += byTarget[k].length; });
-      if(total===0){ showToast('새로 가져올 데이터가 없습니다 ('+cutoffYear+'년 이후 데이터만 가져오며, 이미 등록된 행 '+skippedDup+'건은 제외됩니다).'); return; }
+      if(total===0){ if(auto) return; showToast('새로 가져올 데이터가 없습니다 ('+cutoffYear+'년 이후 데이터만 가져오며, 이미 등록된 행 '+skippedDup+'건은 제외됩니다).'); return; }
       var summary = Object.keys(byTarget).map(function(k){ return (MODULES[k]?MODULES[k].label:k)+' '+byTarget[k].length+'건'; }).join(', ');
       var confirmMsg;
       if(replaceMode){
@@ -3126,9 +3132,7 @@ function importPdsWorkbook(file, replaceMode){
         confirmMsg = cutoffYear+'년 이후 데이터 '+total+'건을 가져옵니다 ('+summary+'). '+
           '그 이전 과거 이력('+skippedOld+'건)과 이미 등록된 행('+skippedDup+'건)은 제외됩니다. 계속할까요?';
       }
-      showConfirm(
-        confirmMsg,
-        function(){
+      var doImport = function(){
           showToast('가져오는 중입니다... (0/'+total+')');
           var targets = Object.keys(byTarget);
           var chain = Promise.resolve();
@@ -3157,8 +3161,8 @@ function importPdsWorkbook(file, replaceMode){
             console.error(err);
             showToast('가져오는 중 오류가 발생했습니다: '+((err&&err.message)||''));
           });
-        }
-      );
+      };
+      if(auto){ doImport(); } else { showConfirm(confirmMsg, doImport); }
     }catch(err){
       console.error(err);
       showToast('엑셀 파일을 읽는 중 오류가 발생했습니다.');
@@ -4637,7 +4641,7 @@ function lkRun(modKey, force, gesture){
       var last = ''; try{ last = localStorage.getItem(lmk)||''; }catch(e){}
       if(!force && String(f.lastModified)===last){ lkMsg(modKey, '🔗 '+f.name+' · 최신 상태 (확인 '+new Date().toLocaleTimeString('ko-KR')+')'); return false; }
       try{ localStorage.setItem(lmk, String(f.lastModified)); }catch(e){}
-      handleExcelImport(modKey, f);
+      if(modKey==='inspectionLog'){ importPdsWorkbook(f, false, true); } else { handleExcelImport(modKey, f); }
       lkMsg(modKey, '🔗 '+f.name+' · 파일 수정 '+new Date(f.lastModified).toLocaleString('ko-KR')+' 기준 자동 반영됨');
       return true;
     });
