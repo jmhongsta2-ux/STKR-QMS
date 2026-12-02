@@ -2178,7 +2178,7 @@ var MODULES = {
     sub:'측정기/게이지의 검교정 주기와 적합 여부를 관리합니다.',
     searchKeys:['id','equipNo','name','model','dept','agency'],
     statusField:'status', statusFilters:['전체','적합','부적합','교정예정','폐기'],
-    yearFilterField:'nextCal',
+    yearFilterField:'lastCal',
     columns:[
       {key:'equipNo', label:'장비번호', cls:'mono'},
       {key:'name', label:'계측기명', cls:'cell-strong'},
@@ -3689,7 +3689,7 @@ function filteredRowsFor(modKey){
     if(m.yearFilterField && ui.year && ui.year!=='전체'){
       var dv = r[m.yearFilterField];
       matchY = !!dv && String(dv).slice(0,4)===String(ui.year);
-      if(!matchY && r.history){ matchY = r.history.some(function(h){ return String(h.nextCal||'').slice(0,4)===String(ui.year) || String(h.lastCal||'').slice(0,4)===String(ui.year); }); }
+      if(!matchY && r.history){ matchY = r.history.some(function(h){ return String(h.lastCal||'').slice(0,4)===String(ui.year); }); }
     }
     var matchE = true;
     if(m.extraFilterField && ui.extra && ui.extra!=='전체'){
