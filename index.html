@@ -3689,6 +3689,7 @@ function filteredRowsFor(modKey){
     if(m.yearFilterField && ui.year && ui.year!=='전체'){
       var dv = r[m.yearFilterField];
       matchY = !!dv && String(dv).slice(0,4)===String(ui.year);
+      if(!matchY && r.history){ matchY = r.history.some(function(h){ return String(h.nextCal||'').slice(0,4)===String(ui.year) || String(h.lastCal||'').slice(0,4)===String(ui.year); }); }
     }
     var matchE = true;
     if(m.extraFilterField && ui.extra && ui.extra!=='전체'){
@@ -4737,6 +4738,13 @@ function handleExcelImport(modKey, file){
             if(parsed.ownerName){
               if(ownEmail){ parsed.ownerEmail = ownEmail; }
               else if(oldRec.ownerName !== parsed.ownerName){ parsed.ownerEmail = ''; }
+            }
+            if(modKey==='gauges' && oldRec.nextCal && (parsed.nextCal!==oldRec.nextCal || parsed.lastCal!==oldRec.lastCal)){
+              var hist = (oldRec.history||[]).slice();
+              if(!hist.some(function(h){return h.nextCal===oldRec.nextCal && h.lastCal===oldRec.lastCal;})){
+                hist.push({lastCal:oldRec.lastCal||'', nextCal:oldRec.nextCal, agency:oldRec.agency||'', status:oldRec.status||''});
+              }
+              parsed.history = hist;
             }
             state[modKey][existingIdx] = Object.assign({}, oldRec, parsed);
             changedMap[state[modKey][existingIdx].id] = state[modKey][existingIdx];
