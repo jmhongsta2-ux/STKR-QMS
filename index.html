@@ -2452,7 +2452,7 @@ var MODULES = {
     ]
   }
 };
-var MODULE_ORDER = ['claims','qualityIssues','samples','suppliers','gauges','reliability','d8reports','audits','isir4m','inspectionLog'];
+var MODULE_ORDER = ['claims','qualityIssues','inspectionLog','samples','suppliers','gauges','reliability','d8reports','audits','isir4m'];
 
 /* ============================= PDS 검사일지 (탭형 엑셀 입력) =============================
    "검사 일지(PDS)" 메뉴는 generic renderList()/모달 대신, 원래 엑셀의 시트 구성을 그대로
@@ -2614,7 +2614,7 @@ function renderPdsDeliveryGrid(tabCfg){
    "JG 신검사"/"JG 재검사"는 모두 "JG"로 합쳐서 진짜 차종 단위(JG/RS4)로만 본다
    (사용자 확인: "차종분류는 진짜 차종 'JG 와 RS4' 두종류만"). Door Name은 별도
    필터 축으로 추가한다. */
-var pdsAnalysisFilter = {year:'전체', startDate:'', endDate:'', carModel:'전체', doorName:'전체'};
+var pdsAnalysisFilter = {year:'전체', startDate:'', endDate:'', carModel:'전체', doorName:'전체', lines:[]};
 var pdsChartUnit = 'month'; // 'month' | 'day'
 var ALL_DEFECT_KEYS = ['defRattling','defRattling4','defRattling45','defRattling5','defDak45','defTokAuto','defSwinging','defSizzling','defScreaming','defBacklash','defHumming','defFunctionNok','defCreaking','defUnidentified','defEtc'];
 var PDS_DEFECT_COLORS = {
@@ -2641,6 +2641,7 @@ function pdsFilteredRows(ignoreCarModel, ignoreDoorName){
   var f = pdsAnalysisFilter;
   return state.inspectionLog.filter(function(r){
     if(!r.inspDate) return false;
+    if(f.lines && f.lines.length && f.lines.indexOf(r.line)<0) return false;
     if(!ignoreCarModel && f.carModel!=='전체' && pdsCarModel(r)!==f.carModel) return false;
     if(!ignoreDoorName && f.doorName!=='전체' && r.doorName!==f.doorName) return false;
     if(f.startDate && r.inspDate < f.startDate) return false;
@@ -2788,12 +2789,21 @@ function renderPdsStatus(){
   html += '<option value="전체"'+(f.carModel==='전체'?' selected':'')+'>전체 차종 통합</option>';
   PDS_CAR_MODELS.forEach(function(cm){ html += '<option value="'+cm+'"'+(f.carModel===cm?' selected':'')+'>'+cm+'</option>'; });
   html += '</select></div>';
+  /* 검사구분(시트) 중복 선택: 아무것도 고르지 않으면 전체. Daily 불량을 재검사에서 또 세지 않으려면 Daily만 고르면 된다. */
+  var selLines = f.lines || [];
+  html += '<div><label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:3px;">검사구분 (중복 선택 가능)</label><div style="display:flex;gap:4px;flex-wrap:wrap;">';
+  html += '<button type="button" class="btn sm" data-pds-linefilter="__all" style="'+(!selLines.length?'background:var(--accent);color:#fff;border-color:var(--accent);':'')+'">전체</button>';
+  PDS_LINE_TABS.forEach(function(t){
+    var on = selLines.indexOf(t.line)>=0;
+    html += '<button type="button" class="btn sm" data-pds-linefilter="'+escAttr(t.line)+'" aria-pressed="'+on+'" style="'+(on?'background:var(--accent);color:#fff;border-color:var(--accent);':'')+'">'+(on?'✓ ':'')+escHtml(t.label)+'</button>';
+  });
+  html += '</div></div>';
   html += '<div><label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:3px;">Door Name</label><select class="filter" data-pds-filter="doorName">';
   html += '<option value="전체"'+(f.doorName==='전체'?' selected':'')+'>전체 Door</option>';
   doorNames.forEach(function(d){ html += '<option value="'+escAttr(d)+'"'+(f.doorName===d?' selected':'')+'>'+escAttr(d)+'</option>'; });
   html += '</select></div>';
   html += '<div class="spacer"></div>';
-  if(f.startDate || f.endDate || f.year!=='전체' || f.carModel!=='전체' || f.doorName!=='전체'){
+  if(f.startDate || f.endDate || f.year!=='전체' || f.carModel!=='전체' || f.doorName!=='전체' || (f.lines && f.lines.length)){
     html += '<div style="align-self:flex-end;"><button type="button" class="btn sm" data-pds-filter-reset="1">필터 초기화</button></div>';
   }
   html += '</div>';
@@ -2809,7 +2819,8 @@ function renderPdsStatus(){
   html += '<div class="pds-stat-card"><div class="lbl">불량률</div><div class="val">'+totRate+'%</div></div>';
   html += '</div>';
 
-  var scopeLabel = (f.carModel==='전체' ? '전체 차종 통합' : f.carModel) + (f.doorName!=='전체' ? ' · '+f.doorName : '');
+  var scopeLabel = (f.carModel==='전체' ? '전체 차종 통합' : f.carModel) + (f.doorName!=='전체' ? ' · '+f.doorName : '') +
+    ((f.lines && f.lines.length) ? ' · '+PDS_LINE_TABS.filter(function(t){ return f.lines.indexOf(t.line)>=0; }).map(function(t){ return t.label; }).join(', ') : '');
   var isDaily = pdsChartUnit==='day';
   var monthly = isDaily ? pdsDailyAgg(rows) : pdsMonthlyAgg(rows);
   html += '<div class="pds-chart-wrap"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:4px;"><h3 style="margin:0;font-size:14px;">'+(isDaily?'일별':'월별')+' 검사수량 및 불량률 · '+escHtml(scopeLabel)+'</h3>';
@@ -5178,11 +5189,22 @@ document.addEventListener('DOMContentLoaded', function(){
       deleteRow(pdsDelBtn.getAttribute('data-pds-modkey'), pdsDelBtn.getAttribute('data-pds-del'));
       return;
     }
+    var pdsLineEl = e.target.closest ? e.target.closest('[data-pds-linefilter]') : null;
+    if(pdsLineEl){
+      var ln = pdsLineEl.getAttribute('data-pds-linefilter');
+      var cur = (pdsAnalysisFilter.lines || []).slice();
+      if(ln==='__all'){ cur = []; }
+      else { var ix = cur.indexOf(ln); if(ix>=0){ cur.splice(ix,1); } else { cur.push(ln); } }
+      if(cur.length===PDS_LINE_TABS.length){ cur = []; }
+      pdsAnalysisFilter.lines = cur;
+      renderPdsStatus();
+      return;
+    }
     var pdsUnitEl = e.target.closest ? e.target.closest('[data-pds-unit]') : null;
     if(pdsUnitEl){ pdsChartUnit = pdsUnitEl.getAttribute('data-pds-unit')==='day' ? 'day' : 'month'; renderPdsStatus(); return; }
     var pdsFilterResetBtn = e.target.closest ? e.target.closest('[data-pds-filter-reset]') : null;
     if(pdsFilterResetBtn){
-      pdsAnalysisFilter = {year:'전체', startDate:'', endDate:'', carModel:'전체', doorName:'전체'};
+      pdsAnalysisFilter = {year:'전체', startDate:'', endDate:'', carModel:'전체', doorName:'전체', lines:[]};
       renderPdsStatus();
       return;
     }
