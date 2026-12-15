@@ -661,7 +661,15 @@ var ICONS = {
 };
 
 /* ============================= SEED DATA ============================= */
-function uid(p){ return p+'-'+Date.now().toString(36).slice(-4)+Math.floor(Math.random()*900+100); }
+/* id는 반드시 겹치지 않아야 한다. 예전 방식(시각 끝 4자리+3자리 난수)은 엑셀에서 수백 건을 한 번에 가져올 때
+   같은 id가 자주 생겨 Firebase에서 서로 덮어써지면서 행이 사라졌다(PDS 수량이 원본보다 적게 보이던 원인). */
+var _uidSeq = 0;
+function uid(p){
+  _uidSeq = (_uidSeq+1) % 1679616;
+  var rnd = '';
+  try{ var a = new Uint32Array(1); crypto.getRandomValues(a); rnd = a[0].toString(36); }catch(e){ rnd = Math.floor(Math.random()*2176782336).toString(36); }
+  return p+'-'+Date.now().toString(36)+_uidSeq.toString(36)+rnd;
+}
 var FILE_REGISTRY = {};
 var _fileRegSeq = 0;
 function registerFile(file){
@@ -2495,7 +2503,7 @@ function renderPdsPage(){
   if(lkSupported()){
     html += '<span data-link-status="inspectionLog" style="font-size:12px;color:var(--muted,#64748b);max-width:340px;"></span>';
     html += '<button type="button" class="btn" data-link-refresh="inspectionLog" style="display:none;" title="연결된 파일을 지금 다시 읽어 반영합니다.">🔄 <span>연결 새로고침</span></button>';
-    html += '<button type="button" class="btn" data-link-pick="inspectionLog" title="사내 공유폴더의 PDS 엑셀을 연결해 두면 파일이 저장될 때마다 새 행만 자동으로 가져옵니다. (이 화면을 열 때와 1분마다 확인)">'+ICONS.download+'<span>공유 파일 연결</span></button>';
+    html += '<button type="button" class="btn" data-link-pick="inspectionLog" title="사내 공유폴더의 PDS 엑셀을 연결해 두면 파일이 저장될 때마다 검사 시트를 원본과 똑같이 맞춥니다(엑셀에서 고치거나 지운 행도 반영). (이 화면을 열 때와 1분마다 확인)">'+ICONS.download+'<span>공유 파일 연결</span></button>';
   }
   html += '<label class="btn" style="cursor:pointer;" title="PDS 엑셀 파일의 각 시트를 한 번에 가져옵니다.">'+ICONS.download+'<span>엑셀 업로드 (PDS 이력 가져오기)</span><input type="file" accept=".xlsx,.xls" hidden id="pdsExcelImportInput"></label>';
   html += '<label class="btn" style="cursor:pointer;" title="현재 저장된 검사일지를 모두 지우고 엑셀 내용으로 교체합니다. (중복·잘못 들어간 데이터를 정리할 때 사용)">'+ICONS.download+'<span>엑셀로 전체 교체</span><input type="file" accept=".xlsx,.xls" hidden id="pdsExcelReplaceInput"></label>';
@@ -3037,7 +3045,9 @@ function parseByHeaderRow(row, map, line){
   var dsum = 0;
   ALL_DEFECT_KEYS.forEach(function(k){ dsum += rec[k]||0; });
   if(dsum>0){ rec.qtyNok = dsum; }
-  else if(!rec.qtyNok && rec.qtyInspected && rec.qtyOk && rec.qtyInspected>rec.qtyOk+rec.qtyCok){ rec.qtyNok = rec.qtyInspected-rec.qtyOk-rec.qtyCok; }
+  // 엑셀 NOK 칸이 아예 비어 있을 때만 검사수량-OK-COK로 보정한다. 0이 적혀 있으면 원본 그대로 0으로 둔다(원본 합계와 맞추기 위해).
+  else { var nokRaw = map.qtyNok!==undefined ? row[map.qtyNok] : null;
+    if((nokRaw===null||nokRaw===undefined||String(nokRaw).trim()==='') && rec.qtyInspected && rec.qtyOk && rec.qtyInspected>rec.qtyOk+rec.qtyCok){ rec.qtyNok = rec.qtyInspected-rec.qtyOk-rec.qtyCok; } }
   return rec;
 }
 function pdsNormSheetName(n){ return String(n||'').replace(/\s+/g,'').toLowerCase(); }
@@ -3115,6 +3125,17 @@ function importPdsWorkbook(file, replaceMode, auto){
       });
       var skippedDup = 0;
       var usedSheets = {};
+      /* 연결된 파일 자동 동기화(auto)에서는 검사 시트를 원본 그대로 맞춘다(미러링).
+         예전에는 "새 행만 추가"라서, 엑셀에서 수량·불량유형을 고치거나 행을 지우면
+         QMS에는 옛 행이 남고 고친 행이 새로 더해져 수량이 원본과 달라졌다. */
+      var mirror = !!auto && !replaceMode;
+      var mirrorFile = {}; // line -> parsed rows from file
+      function fullFp(r){
+        var parts = [r.line, r.inspDate, pdsStr(r.workerName), pdsStr(r.category), pdsStr(r.doorName), pdsStr(r.lotNo),
+          parseFloat(r.qtyInspected)||0, parseFloat(r.qtyOk)||0, parseFloat(r.qtyCok)||0, parseFloat(r.qtyNok)||0];
+        ALL_DEFECT_KEYS.forEach(function(k){ parts.push(parseFloat(r[k])||0); });
+        return parts.join('|');
+      }
       PDS_IMPORT_SHEETS.forEach(function(sc){
         var sheetName = null;
         if(sc.match){
@@ -3141,6 +3162,10 @@ function importPdsWorkbook(file, replaceMode, auto){
           if(!parsed) continue;
           if(!parsed[sc.dateKey]){ continue; } // 날짜 없는 행(합계·메모 등)은 제외
           if(parsed[sc.dateKey] < cutoff){ skippedOld++; continue; }
+          if(mirror && sc.headerLine && sc.target==='inspectionLog'){
+            (mirrorFile[sc.headerLine] = mirrorFile[sc.headerLine] || []).push(parsed);
+            continue;
+          }
           var k = sc.target+'#'+fp(sc.target, parsed);
           if(seen[k]>0){ seen[k]--; skippedDup++; continue; }
           parsed.id = uid(sc.idPrefix);
@@ -3148,9 +3173,30 @@ function importPdsWorkbook(file, replaceMode, auto){
         }
       });
       if(sheetsFound===0){ showToast('PDS 시트를 찾을 수 없습니다. 파일을 확인해주세요.'); return; }
+      var mirrorDel = [], mirrorSkipped = [];
+      Object.keys(mirrorFile).forEach(function(line){
+        var existing = (state.inspectionLog||[]).filter(function(r){ return r.line===line && r.inspDate && r.inspDate>=cutoff; });
+        var pool = {};
+        existing.forEach(function(r){ var f = fullFp(r); (pool[f] = pool[f] || []).push(r.id); });
+        var adds = [];
+        mirrorFile[line].forEach(function(r){
+          var f = fullFp(r);
+          if(pool[f] && pool[f].length){ pool[f].pop(); } else { adds.push(r); }
+        });
+        var dels = [];
+        Object.keys(pool).forEach(function(f){ dels = dels.concat(pool[f]); });
+        // 안전장치: 기존 행의 절반 넘게 지워야 한다면(예전 방식으로 들어온 데이터 등) 자동으로는 손대지 않고 알린다.
+        if(existing.length>=20 && dels.length > existing.length*0.5){ mirrorSkipped.push(line); return; }
+        if(!byTarget.inspectionLog) byTarget.inspectionLog = [];
+        adds.forEach(function(r){ r.id = uid('PD'); byTarget.inspectionLog.push(r); });
+        mirrorDel = mirrorDel.concat(dels);
+      });
+      if(mirrorSkipped.length){
+        showToast('연결 파일과 차이가 커서 자동 동기화를 건너뛴 시트: '+mirrorSkipped.join(', ')+'. 검사일지 화면의 "엑셀로 전체 교체"로 한 번 맞춰주세요.');
+      }
       var total = 0;
       Object.keys(byTarget).forEach(function(k){ total += byTarget[k].length; });
-      if(total===0){ if(auto) return; showToast('새로 가져올 데이터가 없습니다 ('+cutoffYear+'년 이후 데이터만 가져오며, 이미 등록된 행 '+skippedDup+'건은 제외됩니다).'); return; }
+      if(total===0 && mirrorDel.length===0){ if(auto) return; showToast('새로 가져올 데이터가 없습니다 ('+cutoffYear+'년 이후 데이터만 가져오며, 이미 등록된 행 '+skippedDup+'건은 제외됩니다).'); return; }
       var summary = Object.keys(byTarget).map(function(k){ return (MODULES[k]?MODULES[k].label:k)+' '+byTarget[k].length+'건'; }).join(', ');
       var confirmMsg;
       if(replaceMode){
@@ -3165,6 +3211,14 @@ function importPdsWorkbook(file, replaceMode, auto){
           showToast('가져오는 중입니다... (0/'+total+')');
           var targets = Object.keys(byTarget);
           var chain = Promise.resolve();
+          if(mirrorDel.length){
+            chain = chain.then(function(){
+              return bulkDeleteRecords('inspectionLog', mirrorDel, function(done, n){ showToast('원본에서 바뀌거나 지워진 행 정리 중... ('+done+'/'+n+')'); });
+            }).then(function(){
+              var gone = {}; mirrorDel.forEach(function(id){ gone[id] = true; });
+              state.inspectionLog = (state.inspectionLog||[]).filter(function(r){ return !gone[r.id]; });
+            });
+          }
           targets.forEach(function(k){
             if(replaceMode){
               chain = chain.then(function(){
@@ -3184,8 +3238,8 @@ function importPdsWorkbook(file, replaceMode, auto){
           });
           chain.then(function(){
             renderMenu();
-            renderPdsTabBody();
-            showToast('엑셀 업로드 완료: 총 '+total+'건 등록되었습니다.');
+            if(document.getElementById('pdsTabBody')){ renderPdsTabBody(); }
+            showToast(mirror ? ('연결 파일 동기화 완료: 추가 '+total+'건, 정리 '+mirrorDel.length+'건') : ('엑셀 업로드 완료: 총 '+total+'건 등록되었습니다.'));
           }).catch(function(err){
             console.error(err);
             showToast('가져오는 중 오류가 발생했습니다: '+((err&&err.message)||''));
